@@ -99,14 +99,22 @@
        (filter #(string/ends-with? (.getName %) ".up.sql"))
        (sort-by #(.getName %))))
 
+(defn- execute-script!
+  "Runs SQL text in one transaction through a plain Statement, the way golang-migrate sends a migration file. A
+   PreparedStatement would treat a `?` in the SQL (the JSONB operators, for example) as a bind parameter."
+  [db-spec sql]
+  (jdbc/with-db-transaction [tx db-spec]
+    (with-open [stmt (.createStatement (jdbc/db-connection tx))]
+      (.execute stmt sql))))
+
 (defn- migrate!
-  "Applies each up migration as a single statement batch, which is what golang-migrate does."
+  "Applies each up migration as a single multi-statement script, which is what golang-migrate does."
   [db-spec dir]
   (doseq [ext required-extensions]
-    (jdbc/execute! db-spec [(str "CREATE EXTENSION IF NOT EXISTS \"" ext "\"")]))
+    (execute-script! db-spec (str "CREATE EXTENSION IF NOT EXISTS \"" ext "\"")))
   (doseq [f (up-migrations dir)]
     (try
-      (jdbc/execute! db-spec [(slurp f)] {:transaction? true})
+      (execute-script! db-spec (slurp f))
       (catch Exception e
         (throw (ex-info (str "migration failed: " (.getName f)) {:file (.getPath f)} e))))))
 

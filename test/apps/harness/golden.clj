@@ -5,8 +5,12 @@
 
    When a response is supposed to change, regenerate the files and review the diff:
 
-     UPDATE_GOLDEN=1 lein test :endpoint"
+     UPDATE_GOLDEN=1 lein test :endpoint
+
+   The same command creates the file for a new test. Without UPDATE_GOLDEN a missing file is a failure, so a renamed,
+   mistyped, or uncommitted golden file can't pass by being compared with itself."
   (:require
+   [clojure.edn :as edn]
    [clojure.java.io :as io]
    [clojure.pprint :refer [pprint]]
    [clojure.string :as string]
@@ -46,12 +50,21 @@
   (with-open [w (io/writer f)]
     (binding [*out* w] (pprint data))))
 
+(defn- update?
+  "True when UPDATE_GOLDEN is set to something other than an explicit \"off\" value."
+  []
+  (not (contains? #{"" "0" "false" "no"} (string/lower-case (or (System/getenv "UPDATE_GOLDEN") "")))))
+
 (defn check
-  "Returns [expected actual] for use in an `is` form. A missing golden file is written and treated as a match, so the
-   first run of a new test creates its file; review and commit it like any other change."
+  "Returns [expected actual] for use in an `is` form. With UPDATE_GOLDEN set, the golden file is first rewritten from
+   the response, so the comparison passes; review and commit the result like any other change. Otherwise a missing
+   golden file is an error."
   [name body]
   (let [f      (golden-file name)
         actual (normalize body)]
-    (when (or (System/getenv "UPDATE_GOLDEN") (not (.exists f)))
-      (write! f actual))
-    [(read-string (slurp f)) actual]))
+    (cond
+      (update?)         (write! f actual)
+      (not (.exists f)) (throw (ex-info (str "Golden file " (.getPath f) " doesn't exist. If this is a new test, "
+                                             "create the file with UPDATE_GOLDEN=1 lein test :endpoint and commit it.")
+                                        {:file (.getPath f)})))
+    [(edn/read-string (slurp f)) actual]))

@@ -51,11 +51,27 @@
         (.write w (str k " = " v "\n"))))
     f))
 
+(defn- refuse-to-share-jvm-with-integration-tests
+  "The older integration tests (apps.test-fixtures) reload the global configuration from
+   /etc/iplant/de/apps.properties and repoint the default database connection at DBURI. Sharing a JVM with them could
+   send endpoint tests to a real database and real services, or leave the integration tests talking to the fakes, so
+   the two can't run together."
+  []
+  (when (System/getenv "RUN_INTEGRATION_TESTS")
+    (throw (ex-info (str "Endpoint tests can't run in the same JVM as the integration tests. Unset "
+                         "RUN_INTEGRATION_TESTS to run `lein test :endpoint`, or run the integration tests on their "
+                         "own with `RUN_INTEGRATION_TESTS=1 lein test`.")
+                    {}))))
+
 (defn- start! []
+  (refuse-to-share-jvm-with-integration-tests)
   (let [db            (db/start!)
         fake-services (fakes/start!)
         config-file   (write-properties (properties db fake-services))]
-    ;; Loaded lazily so that the configuration exists before any namespace that memoizes a client is initialized.
+    ;; apps.util.config memoizes its service clients and a few lookups on first use, and nothing here resets them.
+    ;; This is only safe because the harness is the first thing in the JVM to load a configuration: anything that
+    ;; called one of those functions earlier (at a REPL, say) would keep the base URL it was first given and bypass
+    ;; the fakes. The integration tests are the other source of that, hence the check above.
     ((requiring-resolve 'apps.core/load-config-from-file) (.getPath config-file))
     {:db db :fakes fake-services :handler @(requiring-resolve 'apps.routes/app)}))
 

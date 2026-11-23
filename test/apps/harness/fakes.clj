@@ -12,8 +12,9 @@
    [common-swagger-api.schema.groups :as group-schema]
    [common-swagger-api.schema.metadata :as metadata-schema]
    [clojure.string :as string]
+   [compojure.core :refer [context DELETE GET POST PUT routes]]
    [ring.adapter.jetty :as jetty]
-   [ring.util.codec :as codec]
+   [ring.middleware.params :refer [wrap-params]]
    [schema.core :as s])
   (:import
    (java.util UUID)
@@ -68,33 +69,6 @@
 
 (defn- not-found [reason]
   (json-response 404 {:reason reason}))
-
-(defn- path-segments [path]
-  (mapv codec/url-decode (remove string/blank? (string/split path #"/"))))
-
-(defn- match-route
-  "Returns the path parameters when the request uses the given method and its path segments match the pattern, or nil
-   otherwise. Pattern segments that start with a colon match any one segment and become keys in the result:
-
-     (match-route :get \"/groups/:name\" request [\"groups\" \"g1\"]) ;=> {:name \"g1\"}"
-  [method pattern {:keys [request-method]} segments]
-  (let [pattern (path-segments pattern)]
-    (when (and (= method request-method) (= (count pattern) (count segments)))
-      (reduce (fn [params [p v]]
-                (cond (string/starts-with? p ":") (assoc params (keyword (subs p 1)) v)
-                      (= p v)                     params
-                      :else                       (reduced nil)))
-              {}
-              (map vector pattern segments)))))
-
-(defn- route
-  "Dispatches a request to the first route, given as [method pattern handler], that matches it. The handler is called
-   with the request and the path parameters."
-  [routes request segments]
-  (some (fn [[method pattern f]]
-          (when-let [params (match-route method pattern request segments)]
-            (f request params)))
-        routes))
 
 (defn- read-json-body [{:keys [body]}]
   (when body
@@ -161,8 +135,9 @@
        vals
        (map (partial apply min-key (comp precedence :permission_level)))))
 
-(defn- subject-perms [{:keys [query-params]} {:keys [subject-type subject-id resource-type resource-name]}]
-  (let [lookup?   (= "true" (get query-params "lookup"))
+(defn- subject-perms [{:keys [query-params route-params]}]
+  (let [{:keys [subject-type subject-id resource-type resource-name]} route-params
+        lookup?   (= "true" (get query-params "lookup"))
         min-level (get query-params "min_level")
         subjects  (subjects subject-type subject-id lookup?)]
     (cond->> (perms)
@@ -178,34 +153,34 @@
    :resource_type    (:resource_type resource)
    :permission_level permission_level})
 
-(defn- list-subject-perms [request params]
-  (validated PermissionList {:permissions (subject-perms request params)}))
+(defn- list-subject-perms [request]
+  (validated PermissionList {:permissions (subject-perms request)}))
 
 (def ^:private permissions-routes
   (let [grant-path "/permissions/resources/:resource-type/:resource-name/subjects/:subject-type/:subject-id"]
-    [[:put grant-path
-      (fn [request {:keys [resource-type resource-name subject-type subject-id]}]
-        (validated Permission (grant! resource-type resource-name subject-type subject-id
-                                      (:permission_level (read-json-body request)))))]
+    (routes
+     (PUT grant-path [resource-type resource-name subject-type subject-id :as request]
+       (validated Permission (grant! resource-type resource-name subject-type subject-id
+                                     (:permission_level (read-json-body request)))))
 
-     [:delete grant-path
-      (fn [_ {:keys [resource-type resource-name subject-type subject-id]}]
-        (revoke! resource-type resource-name subject-type subject-id)
-        {:status 200 :body ""})]
+     (DELETE grant-path [resource-type resource-name subject-type subject-id]
+       (revoke! resource-type resource-name subject-type subject-id)
+       {:status 200 :body ""})
 
-     [:get "/permissions/resources/:resource-type/:resource-name"
-      (fn [_ {:keys [resource-type resource-name]}]
-        (validated PermissionList
-                   {:permissions (filter (comp #{[resource-type resource-name]} (juxt :resource_type :name) :resource)
-                                         (perms))}))]
+     (GET "/permissions/resources/:resource-type/:resource-name" [resource-type resource-name]
+       (validated PermissionList
+                  {:permissions (filter (comp #{[resource-type resource-name]} (juxt :resource_type :name) :resource)
+                                        (perms))}))
 
-     [:get "/permissions/abbreviated/subjects/:subject-type/:subject-id/:resource-type"
-      (fn [request params]
-        (validated AbbreviatedPermissionList {:permissions (map abbreviate (subject-perms request params))}))]
+     (GET "/permissions/abbreviated/subjects/:subject-type/:subject-id/:resource-type" request
+       (validated AbbreviatedPermissionList {:permissions (map abbreviate (subject-perms request))}))
 
-     [:get "/permissions/subjects/:subject-type/:subject-id" list-subject-perms]
-     [:get "/permissions/subjects/:subject-type/:subject-id/:resource-type" list-subject-perms]
-     [:get "/permissions/subjects/:subject-type/:subject-id/:resource-type/:resource-name" list-subject-perms]]))
+     (GET "/permissions/subjects/:subject-type/:subject-id" request
+       (list-subject-perms request))
+     (GET "/permissions/subjects/:subject-type/:subject-id/:resource-type" request
+       (list-subject-perms request))
+     (GET "/permissions/subjects/:subject-type/:subject-id/:resource-type/:resource-name" request
+       (list-subject-perms request)))))
 
 ;; ---------------------------------------------------------------------------------------------------------------
 ;; iplant-groups
@@ -234,18 +209,17 @@
         (:group-members @state)))
 
 (def ^:private groups-routes
-  [[:get "/groups/:group-name"
-    (fn [_ {:keys [group-name]}]
-      (if-let [group (find-group group-name)]
-        (validated GroupWithDetail group)
-        (not-found (str "group not found: " group-name))))]
+  (routes
+   (GET "/groups/:group-name" [group-name]
+     (if-let [group (find-group group-name)]
+       (validated GroupWithDetail group)
+       (not-found (str "group not found: " group-name))))
 
-   [:put "/groups/:group-name/members/:subject-id"
-    (fn [_ {:keys [group-name subject-id]}]
-      (if (find-group group-name)
-        (do (swap! state update-in [:group-members group-name] (fnil conj #{}) subject-id)
-            {:status 200 :body ""})
-        (not-found (str "group not found: " group-name))))]])
+   (PUT "/groups/:group-name/members/:subject-id" [group-name subject-id]
+     (if (find-group group-name)
+       (do (swap! state update-in [:group-members group-name] (fnil conj #{}) subject-id)
+           {:status 200 :body ""})
+       (not-found (str "group not found: " group-name))))))
 
 ;; ---------------------------------------------------------------------------------------------------------------
 ;; metadata
@@ -288,13 +262,12 @@
       (parse-uuid target-id))))
 
 (def ^:private metadata-routes
-  [[:post "/avus/filter-targets"
-    (fn [request _]
-      (validated TargetIDList {:target-ids (vec (filter-targets (read-json-body request)))}))]
+  (routes
+   (POST "/avus/filter-targets" request
+     (validated TargetIDList {:target-ids (vec (filter-targets (read-json-body request)))}))
 
-   [:get "/avus/:target-type/:target-id"
-    (fn [_ {:keys [target-type target-id]}]
-      (validated metadata-schema/AvuList {:avus (vec (target-avus target-type target-id))}))]])
+   (GET "/avus/:target-type/:target-id" [target-type target-id]
+     (validated metadata-schema/AvuList {:avus (vec (target-avus target-type target-id))}))))
 
 ;; ---------------------------------------------------------------------------------------------------------------
 ;; analyses and requests
@@ -314,15 +287,14 @@
   (swap! state assoc-in [:analyses :job-limits username] limit))
 
 (def ^:private analyses-routes
-  [[:get "/settings/concurrent-job-limits/:username"
-    (fn [_ {:keys [username]}]
-      (validated ConcurrentJobLimit
-                 (if-let [limit (get-in @state [:analyses :job-limits username])]
-                   {:username username :concurrent_jobs limit :is_default false}
-                   {:concurrent_jobs default-concurrent-job-limit :is_default true})))]])
+  (GET "/settings/concurrent-job-limits/:username" [username]
+    (validated ConcurrentJobLimit
+               (if-let [limit (get-in @state [:analyses :job-limits username])]
+                 {:username username :concurrent_jobs limit :is_default false}
+                 {:concurrent_jobs default-concurrent-job-limit :is_default true}))))
 
 (def ^:private requests-routes
-  [[:get "/requests" (fn [_ _] (validated {:requests [s/Any]} {:requests []}))]])
+  (GET "/requests" [] (validated {:requests [s/Any]} {:requests []})))
 
 ;; ---------------------------------------------------------------------------------------------------------------
 ;; notifications
@@ -336,33 +308,31 @@
   (filter (comp #{username} :user) (get-in @state [:notifications])))
 
 (def ^:private notifications-routes
-  [[:post "/notification"
-    (fn [request _]
-      (swap! state update :notifications (fnil conj []) (read-json-body request))
-      (json-response {}))]])
+  (POST "/notification" request
+    (swap! state update :notifications (fnil conj []) (read-json-body request))
+    (json-response {})))
 
 ;; ---------------------------------------------------------------------------------------------------------------
 ;; Dispatch
 ;; ---------------------------------------------------------------------------------------------------------------
 
-(def ^:private services
-  "Maps the first path segment of a fake URL to the routes for that service. Configuration points each client's base
-   URL at http://localhost:<port>/<prefix>."
-  {"permissions"   permissions-routes
-   "groups"        groups-routes
-   "metadata"      metadata-routes
-   "analyses"      analyses-routes
-   "requests"      requests-routes
-   "notifications" notifications-routes})
+(defn- unhandled-request [request]
+  (swap! unhandled conj (select-keys request [:request-method :uri :query-string]))
+  (json-response 501 {:reason (str "no fake for " (string/upper-case (name (:request-method request)))
+                                   " " (:uri request))}))
 
-(defn- handler [request]
-  (let [request             (assoc request :query-params (some-> (:query-string request) codec/form-decode
-                                                                 (#(if (map? %) % {}))))
-        [prefix & segments] (path-segments (:uri request))]
-    (or (some-> (services prefix) (route request (vec segments)))
-        (do (swap! unhandled conj (select-keys request [:request-method :uri :query-string]))
-            (json-response 501 {:reason (str "no fake for " (string/upper-case (name (:request-method request)))
-                                             " " (:uri request))})))))
+(def ^:private handler
+  "Each service's routes sit under their own path prefix. Configuration points each client's base URL at
+   http://localhost:<port>/<prefix>."
+  (wrap-params
+   (routes
+    (context "/permissions" [] permissions-routes)
+    (context "/groups" [] groups-routes)
+    (context "/metadata" [] metadata-routes)
+    (context "/analyses" [] analyses-routes)
+    (context "/requests" [] requests-routes)
+    (context "/notifications" [] notifications-routes)
+    unhandled-request)))
 
 (defn start!
   "Starts the fake services on an ephemeral port and returns the base URL."

@@ -61,9 +61,10 @@
 (deftest app-details-match-golden-file
   (let [user (new-user)
         app  (create-app user (unique-name "golden app"))
-        {:keys [status body]} (call user :get (str "/apps/de/" (:id app) "/details"))]
+        {:keys [status body]} (call user :get (str "/apps/de/" (:id app) "/details"))
+        [expected actual]     (golden/check "apps/app-details" body)]
     (is (= 200 status))
-    (is (apply = (golden/check "apps/app-details" body)))))
+    (is (= expected actual))))
 
 (deftest sharing-controls-visibility
   (let [owner  (new-user)
