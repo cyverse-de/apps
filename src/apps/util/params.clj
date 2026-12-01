@@ -50,3 +50,12 @@
      (cond (vector? v) v
            (nil? v)    d
            :else       [v]))))
+
+(defn full-param-id
+  "Builds the ID used to refer to an app parameter in a job submission's config: \"<step-id>_<param-id>\", or just
+   the parameter ID if the parameter has no step ID. This is the canonical definition of the format: other copies
+   of the pattern (e.g. submission config keys) should derive from this function."
+  [{step-id :step_id param-id :id}]
+  (if-not (blank? (str step-id))
+    (str step-id "_" param-id)
+    (str param-id)))

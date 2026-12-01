@@ -4,6 +4,7 @@
    [apps.service.apps.jobs.util :as ju]
    [apps.service.apps.util :refer [paths-accessible?]]
    [apps.util.conversions :refer [remove-nil-vals]]
+   [apps.util.params :refer [full-param-id]]
    [cheshire.core :as cheshire]
    [clojure-commons.exception-util :as cxu]
    [clojure.set :as sets]
@@ -29,16 +30,10 @@
       (set (mapcat get-ids (ap/load-app-mappings app-version-id))))
     #{}))
 
-(defn- get-full-param-id
-  [{step-id :step_id param-id :id}]
-  (if-not (string/blank? (str step-id))
-    (str step-id "_" param-id)
-    (str param-id)))
-
 (defn- remove-mapped-params
   [app-version-id params]
   (let [mapped-params (load-mapped-params app-version-id)]
-    (remove (comp mapped-params get-full-param-id) params)))
+    (remove (comp mapped-params full-param-id) params)))
 
 (def property-types-to-omit #{"Info"})
 
@@ -95,11 +90,11 @@
 
 (defn- format-job-param
   [config param]
-  (let [full-param-id (get-full-param-id param)
-        config-key    (keyword full-param-id)
+  (let [full-id       (full-param-id param)
+        config-key    (keyword full-id)
         default-value (first (format-config-values (:default_value param)))
         values        (format-job-param-values config config-key default-value)]
-    (map (partial format-job-param-for-value full-param-id default-value param) values)))
+    (map (partial format-job-param-for-value full-id default-value param) values)))
 
 (defn get-parameter-values
   "Lists the parameter values used by a job. Sensitive parameters are left out entirely: their values aren't stored,

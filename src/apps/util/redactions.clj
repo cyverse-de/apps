@@ -1,20 +1,12 @@
 (ns apps.util.redactions
   "Functions for stripping sensitive values from data before it's logged or persisted."
-  (:require [clojure.string :as string]))
-
-(defn- config-key
-  "Builds the job submission config key for a parameter the same way the job parameter listing does:
-   \"<step-id>_<param-id>\", or just the parameter ID if there's no step ID."
-  [{step-id :step_id param-id :id}]
-  (keyword (if (string/blank? (str step-id))
-             (str param-id)
-             (str step-id "_" param-id))))
+  (:require [apps.util.params :as uparams]))
 
 (defn sensitive-config-keys
   "Returns the set of job submission config keys for the sensitive parameters in params. Each parameter needs
    :step_id, :id and :is_sensitive."
   [params]
-  (into #{} (comp (filter :is_sensitive) (map config-key)) params))
+  (into #{} (comp (filter :is_sensitive) (map (comp keyword uparams/full-param-id))) params))
 
 (defn- dissoc-config-keys
   [config sensitive-keys]
