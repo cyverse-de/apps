@@ -80,7 +80,7 @@
   [jobs]
   (when-let [job-ids (seq (map :id (filter (comp seq jp/sensitive-config-keys) jobs)))]
     (exception-util/bad-request
-     (str "One or more analyses use sensitive parameters, whose values aren't stored. Relaunch them from the launch "
+     (str "One or more analyses use sensitive parameters, whose values aren't stored. Launch them from the relaunch "
           "form instead, and enter the sensitive values again.")
      :job-ids job-ids)))
 
