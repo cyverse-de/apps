@@ -48,9 +48,12 @@
 (defn load-limit-check-results
   "Loads a user's limit check results for all applicable app types. The results are in the format of a map from a
   keywordized job type to a future containing a set of error codes indicating which limit check errors occurred. An
-  empty or missing limit check error set for a job type means that apps of that type can be executed."
+  empty or missing limit check error set for a job type means that apps of that type can be executed. Agent apps count
+  against the same concurrent VICE analysis limit as interactive apps."
   [user]
-  {:interactive (future (load-concurrent-vice-analysis-limit-check-results user))})
+  (let [vice-results (future (load-concurrent-vice-analysis-limit-check-results user))]
+    {:interactive vice-results
+     :agent       vice-results}))
 
 (defn format-app-limit-check-results
   "Formats limit check results for an app. Note that each app may have multiple job types associated with it, and each

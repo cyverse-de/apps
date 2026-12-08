@@ -1,10 +1,11 @@
 (ns apps.tools.private
   (:require
    [apps.clients.permissions :as perms-client]
-   [apps.constants :refer [executable-tool-type]]
+   [apps.constants :refer [executable-tool-type interactive-tool-type?]]
    [apps.containers :as containers]
    [apps.persistence.tools :as persistence]
    [apps.tools :as tools]
+   [apps.tools.agents :as agents]
    [apps.tools.permissions :as perms]
    [apps.util.config :as cfg]
    [apps.util.db :refer [transaction]]
@@ -31,7 +32,7 @@
                                               memory_limit (cfg/private-tool-memory-limit)}
          :as   container}]
   (assoc container
-         :network_mode (if (= type "interactive") "bridge" "none")
+         :network_mode (if (interactive-tool-type? type) "bridge" "none")
          :pids_limit   (restrict-private-tool-setting pids_limit   (cfg/private-tool-pids-limit))
          :memory_limit (restrict-private-tool-setting memory_limit (cfg/private-tool-memory-limit))))
 
@@ -61,36 +62,37 @@
 
 (defn add-private-tool
   "Adds a private tool to the database, returning the tool details added."
-  [{:keys [shortUsername] :as user}
-   {:keys [type container implementation] :as tool}]
-  (validate-image-not-deprecated (:image container))
+  [{:keys [shortUsername] :as user} tool]
+  (validate-image-not-deprecated (get-in tool [:container :image]))
   (verify-tool-name-version tool)
-  (transaction
-   (let [tool-id (-> tool
-                     restrict-private-tool
-                     (assoc :implementation (ensure-default-implementation user implementation))
-                     persistence/add-tool)]
-     (containers/add-tool-container tool-id (restrict-private-tool-container type container))
-     (perms-client/register-private-tool shortUsername tool-id)
-     (tools/get-tool shortUsername tool-id false))))
+  (let [{:keys [type container implementation] :as tool} (agents/prepare-tool (restrict-private-tool tool) nil)]
+    (transaction
+     (let [tool-id (-> tool
+                       (assoc :implementation (ensure-default-implementation user implementation))
+                       persistence/add-tool)]
+       (containers/add-tool-container tool-id (restrict-private-tool-container type container))
+       (perms-client/register-private-tool shortUsername tool-id)
+       (tools/get-tool shortUsername tool-id false)))))
 
 (defn update-private-tool
-  [user {:keys [type container time_limit_seconds] tool-id :id :as tool}]
+  [user {tool-id :id :as tool}]
   (perms/check-tool-permissions user "write" [tool-id])
   (validate-tool-not-public tool-id)
-  (when container
-    (validate-image-not-deprecated (:image container)))
-  (transaction
-   (let [current-tool       (persistence/get-tool tool-id)
-         current-time-limit (:time_limit_seconds current-tool)
-         tool               (-> tool
-                                (dissoc :restricted)
-                                (assoc :time_limit_seconds (or time_limit_seconds current-time-limit))
-                                restrict-private-tool-time-limit)]
-     (tools/verify-tool-name-version-for-update current-tool tool)
-     (persistence/update-tool tool)
-     (when container
-       (containers/set-tool-container tool-id false (restrict-private-tool-container type container)))))
+  (when (:container tool)
+    (validate-image-not-deprecated (get-in tool [:container :image])))
+  (let [current-tool                                        (persistence/get-tool tool-id)
+        {:keys [type container time_limit_seconds] :as tool} (agents/prepare-tool tool current-tool)]
+    (transaction
+     (let [current-time-limit (:time_limit_seconds current-tool)
+           tool               (-> tool
+                                  (dissoc :restricted)
+                                  (assoc :time_limit_seconds (or time_limit_seconds current-time-limit))
+                                  restrict-private-tool-time-limit)]
+       (tools/verify-tool-name-version-for-update current-tool tool)
+       (persistence/update-tool tool)
+       (when container
+         (containers/set-tool-container tool-id false (restrict-private-tool-container type container)))
+       (agents/finish-save tool-id tool current-tool))))
   (tools/get-tool user tool-id false))
 
 (defn delete-private-tool

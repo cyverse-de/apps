@@ -1,7 +1,7 @@
 (ns apps.persistence.app-metadata
   "Persistence layer for app metadata."
   (:require [apps.clients.permissions :as perms-client]
-            [apps.constants :refer [de-system-id]]
+            [apps.constants :refer [agent-tool-type de-system-id interactive-system-id]]
             [apps.persistence.app-listing :as app-listing]
             [apps.persistence.app-metadata.delete :as delete]
             [apps.persistence.entities :as entities]
@@ -615,10 +615,11 @@
   "Determines the job type to use for a specific tool ID. Job types and tool types are associated by
    system name. If the tool type name happens to be the name of an existing system ID then the job
    type associated with that system ID is used. Otherwise, the default job type (the one associated
-   with the `de` system) is used."
+   with the `de` system) is used. Agent tools run as interactive jobs."
   [tool-id]
-  (let [tool-type (assert-not-nil [:tool-id tool-id] (tool-type-for tool-id))]
-    (or (get-job-type-id-for-system* tool-type)
+  (let [tool-type (assert-not-nil [:tool-id tool-id] (tool-type-for tool-id))
+        system-id (if (= tool-type agent-tool-type) interactive-system-id tool-type)]
+    (or (get-job-type-id-for-system* system-id)
         (get-job-type-id-for-system de-system-id))))
 
 (defn- get-job-type-id-for-task [system-id {tool-id :tool_id}]

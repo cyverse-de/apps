@@ -455,6 +455,13 @@
          (add-gpu-model settings-uuid gm))
        (tool-container-info tool-uuid)))))
 
+(defn set-working-directory
+  "Sets the working directory in a tool's container settings."
+  [tool-id working-directory]
+  (sql/update container-settings
+              (sql/set-fields {:working_directory working-directory})
+              (sql/where {:tools_id (uuidify tool-id)})))
+
 (defn set-tool-container
   "Removes all existing container settings for the given tool-id, replacing them with the given settings."
   [tool-id

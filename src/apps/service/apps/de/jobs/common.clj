@@ -105,15 +105,19 @@
       remove-nil-vals))
 
 (defn- add-container-info
-  [{tool-id :id tool-type :type :as component} requirements]
+  "Adds the tool's container settings to a step component. An agent tool's pinned digest goes in the container's image,
+   which an agent runs by digest."
+  [{tool-id :id tool-type :type digest :container_image_digest :as component} requirements]
   (dissoc
    (if (c/tool-has-settings? tool-id)
-     (assoc component :container (-> tool-id
-                                     (c/tool-container-info :auth? true)
-                                     (t/format-container-settings (not= tool-type "executable"))
-                                     (reconcile-container-requirements requirements)))
+     (assoc component :container (cond-> (-> tool-id
+                                             (c/tool-container-info :auth? true)
+                                             (t/format-container-settings (not= tool-type "executable"))
+                                             (reconcile-container-requirements requirements))
+                                   digest (assoc-in [:image :digest] digest)))
      component)
-   :id))
+   :id
+   :container_image_digest))
 
 (defn- load-tool-info
   [task-id]
@@ -127,7 +131,8 @@
               :tools.id
               :tools.restricted
               :tools.interactive
-              :tools.time_limit_seconds)
+              :tools.time_limit_seconds
+              :tools.container_image_digest)
       (where {:tasks.id task-id})
       (select)
       (first)))

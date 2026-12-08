@@ -30,12 +30,14 @@
                      :restricted
                      :time_limit_seconds
                      :tool_type_id
-                     :interactive]))
+                     :interactive
+                     :container_image_digest]))
 
 (defn- get-tool-type-name
   "Determines the correct tool type name to use for a tool."
   [tool]
   (cond (not (blank? (get-in tool [:container :image :osg_image_path]))) c/osg-tool-type
+        (= (:type tool) c/agent-tool-type)                               c/agent-tool-type
         (:interactive tool)                                              c/interactive-tool-type
         :else                                                            (:type tool)))
 
@@ -106,6 +108,13 @@
        (sql/delete tool_test_data_files (sql/where {:tool_id tool-id}))
        (dorun (map (partial add-tool-data-file tool-id true) (:input_files test)))
        (dorun (map (partial add-tool-data-file tool-id false) (:output_files test)))))))
+
+(defn clear-container-image-digest
+  "Removes the pinned image digest from a tool that is no longer an agent."
+  [tool-id]
+  (sql/update tools
+              (sql/set-fields {:container_image_digest nil})
+              (sql/where {:id tool-id})))
 
 (defn delete-tool
   [tool-id]

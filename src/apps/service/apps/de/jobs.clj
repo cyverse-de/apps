@@ -94,10 +94,10 @@
 (defn- job-type-for-step
   "Determines the job type to use for a single job step."
   [{{tool-type :type} :component}]
-  (condp = tool-type
-    c/interactive-tool-type jp/interactive-job-type
-    c/osg-tool-type         jp/osg-job-type
-    jp/de-job-type))
+  (cond
+    (c/interactive-tool-type? tool-type) jp/interactive-job-type
+    (= tool-type c/osg-tool-type)        jp/osg-job-type
+    :else                                jp/de-job-type))
 
 (defn- store-job-step
   "Saves a single job step in the database."

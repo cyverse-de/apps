@@ -1,6 +1,8 @@
 (ns apps.service.apps.de.jobs.common-test
   (:require
+   [apps.containers]
    [apps.service.apps.de.jobs.common :as common]
+   [apps.tools]
    [clojure.test :as t :refer [deftest is testing]]
    [slingshot.slingshot :refer [try+]]))
 
@@ -240,3 +242,21 @@
     (is (nil? (validation-error {} [(assoc (required-secret) :required false)]))))
   (testing "Required non-sensitive params aren't this check's concern"
     (is (nil? (validation-error {} [(assoc (env-param "PLAIN" nil :id "plain") :required true)])))))
+
+(deftest test-add-container-info-pins-agent-digest
+  (let [digest    "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        container {:image {:name "harbor.cyverse.org/vice/agent" :tag "1.0"} :working_directory "/home/agent"}
+        add       (fn [component]
+                    (with-redefs [apps.containers/tool-has-settings? (constantly true)
+                                  apps.containers/tool-container-info (constantly container)
+                                  apps.tools/format-container-settings (fn [c _] c)]
+                      (#'common/add-container-info component {})))]
+    (testing "an agent's pinned digest goes in its container image"
+      (let [component (add {:id "t1" :type "agent" :container_image_digest digest})]
+        (is (= digest (get-in component [:container :image :digest])))
+        (is (not (contains? component :container_image_digest)))
+        (is (not (contains? component :id)))))
+    (testing "a tool without a digest has none in its image"
+      (let [component (add {:id "t1" :type "interactive" :container_image_digest nil})]
+        (is (not (contains? (get-in component [:container :image]) :digest)))
+        (is (not (contains? component :container_image_digest)))))))

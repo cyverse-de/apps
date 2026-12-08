@@ -14,3 +14,11 @@
 (def internal-tool-type "internal")
 (def interactive-tool-type "interactive")
 (def osg-tool-type "osg")
+(def agent-tool-type "agent")
+
+;; Tool types whose tools run as interactive (VICE-style) analyses.
+(def interactive-tool-types #{interactive-tool-type agent-tool-type})
+
+(defn interactive-tool-type?
+  [tool-type]
+  (contains? interactive-tool-types tool-type))

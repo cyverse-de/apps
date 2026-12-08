@@ -5,6 +5,7 @@
    [apps.metadata.tool-requests :as tool-requests]
    [apps.persistence.tool-requests :as tool-req-db]
    [apps.persistence.tools :as persistence]
+   [apps.tools.agents :as agents]
    [apps.tools.permissions :as permissions]
    [apps.util.config :as config]
    [apps.util.conversions :refer [remove-nil-vals]]
@@ -127,10 +128,11 @@
 (defn admin-add-tools
   "Adds a list of tools to the database, returning a list of IDs of the tools added."
   [{:keys [tools]}]
-  (transaction
-   (let [tool-ids (doall (map add-new-tool tools))]
-     (dorun (map perms-client/register-public-tool tool-ids))
-     {:tool_ids tool-ids})))
+  (let [tools (mapv #(agents/prepare-tool % nil) tools)]
+    (transaction
+     (let [tool-ids (doall (map add-new-tool tools))]
+       (dorun (map perms-client/register-public-tool tool-ids))
+       {:tool_ids tool-ids}))))
 
 (defn verify-tool-name-version-for-update
   "Given the current tool and the tool values for update,
@@ -142,13 +144,16 @@
                                :version (or version current-version)})))
 
 (defn admin-update-tool
-  [user overwrite-public {:keys [id container] :as tool}]
-  (transaction
-   (verify-tool-name-version-for-update (persistence/get-tool id) tool)
-   (persistence/update-tool tool)
-   (when container
-     (set-tool-container id overwrite-public container))
-   (get-tool user id false)))
+  [user overwrite-public {:keys [id] :as tool}]
+  (let [current-tool                 (persistence/get-tool id)
+        {:keys [container] :as tool} (agents/prepare-tool tool current-tool)]
+    (transaction
+     (verify-tool-name-version-for-update current-tool tool)
+     (persistence/update-tool tool)
+     (when container
+       (set-tool-container id overwrite-public container))
+     (agents/finish-save id tool current-tool)
+     (get-tool user id false))))
 
 (defn delete-tool
   [tool-id]

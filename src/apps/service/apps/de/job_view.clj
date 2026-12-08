@@ -36,7 +36,7 @@
 (defn- get-step-resource-requirements
   [app {task-id :task_id step-number :step_number}]
   (let [requirements (amp/get-resource-requirements-for-task task-id)
-        add-defaults? (= (:overall_job_type app) ac/interactive-tool-type)]
+        add-defaults? (ac/interactive-tool-type? (:overall_job_type app))]
     (format-step-resource-requirements requirements step-number add-defaults?)))
 
 (defn- mapped-input-subselect
@@ -132,7 +132,7 @@
   [user {:keys [id name version_id] :as app} include-hidden-params?]
   (let [app-steps           (get-steps version_id)
         limit-check-results (limits/load-limit-check-results user)
-        interactive?        (= (:overall_job_type app) ac/interactive-tool-type)]
+        interactive?        (ac/interactive-tool-type? (:overall_job_type app))]
     (-> (select-keys app [:id :name :description :disabled :deleted :version :version_id :overall_job_type])
         (assoc :label name
                :versions (amp/list-app-versions id)
