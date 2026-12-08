@@ -147,8 +147,10 @@
     (send-job-status-update apps-client job (first steps))))
 
 (defn- stop-single-job
-  [apps-client status-to-set {job-id :id :as job} notify?]
-  (jp/update-job job-id status-to-set (db/now))
+  [apps-client status-to-set {job-id :id status :status :as job} notify?]
+  (let [now (db/now)]
+    (jp/record-suspension-change job-id (jp/suspension-change status status-to-set) now)
+    (jp/update-job job-id status-to-set now))
   (try+
    (stop-job-steps apps-client status-to-set job (find-incomplete-job-steps job-id) notify?)
    (catch Throwable t

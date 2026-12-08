@@ -2,7 +2,8 @@
   (:require
    [apps.persistence.jobs :as jp]
    [cheshire.core :as cheshire]
-   [clojure.test :refer [deftest is testing]]))
+   [clojure.test :refer [deftest is testing]]
+   [honey.sql :as hsql]))
 
 ;; None of these tests touch the database: every query save-job and redact-submission would run is redefined.
 
@@ -52,3 +53,46 @@
                   (fn [_] (throw (AssertionError. "should not be called")))]
       (let [submission (assoc raw-submission :system_id "tapis" :app_id "some-tapis-app-1.0")]
         (is (= submission (jp/redact-submission submission)))))))
+
+(deftest test-status-follows
+  (doseq [[desc new-status old-status expected]
+          [["statuses move forward"                    "Running"   "Submitted" true]
+           ["statuses don't move backward"             "Submitted" "Running"   false]
+           ["a running analysis can be suspended"      "Suspended" "Running"   true]
+           ["a suspended analysis can be resumed"      "Running"   "Suspended" true]
+           ["a repeated suspension changes nothing"    "Suspended" "Suspended" false]
+           ["a suspended analysis can finish"          "Completed" "Suspended" true]
+           ["a finished analysis can't be suspended"   "Suspended" "Completed" false]
+           ["a submitted analysis can be suspended"    "Suspended" "Submitted" true]
+           ["a suspension can't move back to submitted" "Submitted" "Suspended" false]]]
+    (testing desc
+      (is (= expected (boolean (jp/status-follows? new-status old-status)))))))
+
+(deftest test-suspension-change
+  (doseq [[old-status new-status expected]
+          [["Running"   "Suspended" :suspend]
+           ["Submitted" "Suspended" :suspend]
+           ["Suspended" "Running"   :resume]
+           ["Suspended" "Canceled"  :end]
+           ["Suspended" "Completed" :end]
+           ["Suspended" "Failed"    :end]
+           ["Running"   "Completed" nil]
+           ["Submitted" "Running"   nil]
+           ["Suspended" "Suspended" nil]]]
+    (testing (str old-status " -> " new-status)
+      (is (= expected (jp/suspension-change old-status new-status))))))
+
+(deftest test-suspension-update-dsl
+  (let [dsl  #'jp/suspension-update-dsl
+        at   (java.sql.Timestamp. 0)
+        sql  (fn [change] (first (hsql/format (dsl "job-1" change at))))]
+    (testing "a suspension pauses only a time limit that hasn't passed"
+      (is (re-find #"time_limit_remaining = CASE WHEN planned_end_date > CAST\(\? AS TIMESTAMP\)" (sql :suspend)))
+      (is (re-find #"suspended_at IS NULL" (sql :suspend)) "an analysis already suspended keeps its start"))
+    (testing "a resume restarts the clock with the time that was left"
+      (is (re-find #"planned_end_date = COALESCE\(CAST\(\? AS TIMESTAMP\) \+ time_limit_remaining, planned_end_date\)"
+                   (sql :resume)))
+      (is (re-find #"suspended_duration = suspended_duration \+ GREATEST" (sql :resume))))
+    (testing "finishing while suspended counts the suspension but leaves the end date alone"
+      (is (not (re-find #"planned_end_date" (sql :end))))
+      (is (re-find #"suspended_duration = suspended_duration \+ GREATEST" (sql :end))))))

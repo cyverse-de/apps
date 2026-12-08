@@ -274,8 +274,12 @@
               apps-client (get-apps-client-for-username (:username job))]
           (reduce (fn [job-step {status :status sent-on :sent_on}]
                     (if (jp/status-follows? status (:status job-step))
-                      (let [end-date (when (jp/completed? status) (str sent-on))]
-                        (jobs/update-job-status apps-client job-step job batch status end-date))
+                      (let [end-date (when (jp/completed? status) (str sent-on))
+                            updated  (jobs/update-job-status apps-client job-step job batch status end-date)]
+                        (jp/record-suspension-change job-id
+                                                     (jp/suspension-change (:status job-step) (:status updated))
+                                                     (java.sql.Timestamp. sent-on))
+                        updated)
                       job-step))
                   job-step updates)
           (jp/mark-job-status-updates-propagated (mapv :id updates))

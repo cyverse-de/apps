@@ -45,15 +45,20 @@
 (def submitted-status "Submitted")
 (def idle-status "Idle")
 (def running-status "Running")
+(def suspended-status "Suspended")
 (def impending-cancellation-status "ImpendingCancellation")
 #_(def running-status-codes #{running-status impending-cancellation-status})
 (def completed-status-codes #{canceled-status failed-status completed-status})
+
+;; An analysis on a suspend-capable operator moves between these any number of times.
+(def ^:private suspendable-status-codes #{running-status suspended-status})
 
 (def job-status-order
   {pending-status                0
    submitted-status              1
    idle-status                   2
    running-status                3
+   suspended-status              3
    impending-cancellation-status 3
    completed-status              4
    failed-status                 4
@@ -95,13 +100,53 @@
   (contains? job-status-order status))
 
 (defn status-follows?
-  "Determines whether or not the new job status follows the old job status."
+  "Determines whether or not the new job status follows the old job status. Statuses only move forward, except that a
+   running analysis can be suspended and resumed."
   [new-status old-status]
-  (> (job-status-order new-status) (job-status-order old-status)))
+  (or (> (job-status-order new-status) (job-status-order old-status))
+      (and (not= new-status old-status)
+           (contains? suspendable-status-codes new-status)
+           (contains? suspendable-status-codes old-status))))
 
 (defn completed?
   [job-status]
   (completed-status-codes job-status))
+
+(defn suspension-change
+  "Classifies a job status change by its effect on the job's suspension: :suspend when it starts one, :resume when the
+   analysis runs again, :end when the analysis finishes while suspended, and nil otherwise."
+  [old-status new-status]
+  (cond
+    (= old-status new-status)                     nil
+    (= new-status suspended-status)               :suspend
+    (not= old-status suspended-status)            nil
+    (= new-status running-status)                 :resume
+    (contains? completed-status-codes new-status) :end))
+
+(defn- suspension-update-dsl
+  [job-id change at]
+  (let [at             [:cast at :timestamp]
+        suspended-time [:greatest [:- at :suspended_at] [:cast "0" :interval]]]
+    (if (= change :suspend)
+      (-> (h/update :jobs)
+          (h/set {:suspended_at         at
+                  :time_limit_remaining [:case [:> :planned_end_date at] [:- :planned_end_date at]]})
+          (h/where [:= :id job-id] [:= :suspended_at nil]))
+      (-> (h/update :jobs)
+          (h/set (cond-> {:suspended_duration   [:+ :suspended_duration suspended-time]
+                          :suspended_at         nil
+                          :time_limit_remaining nil}
+                   (= change :resume)
+                   (assoc :planned_end_date [:coalesce [:+ at :time_limit_remaining] :planned_end_date])))
+          (h/where [:= :id job-id] [:<> :suspended_at nil])))))
+
+(defn record-suspension-change
+  "Records a change from suspension-change, made at the java.sql.Timestamp at. A suspension pauses the time limit if
+   any time was left on it, and resuming moves the planned end date out by the time spent suspended."
+  [job-id change at]
+  (when change
+    (db/with-transaction [tx]
+      (jdbc/execute! tx (hsql/format (suspension-update-dsl (uuidify job-id) change at))))))
 
 (defn running?
   [job-status]
