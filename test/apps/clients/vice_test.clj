@@ -27,13 +27,13 @@
       (is (= {:image image :working_directory ""} (:form-params opts)) "a missing working directory is sent empty")
       (is (pos? (:socket-timeout opts)))))
 
-  (testing "a failed check is a bad request carrying app-exposer's reason"
+  (testing "a failed check is a bad request carrying app-exposer's message and error code"
     (let [[{err :error}] (check-with-response {:status 400
                                                :body   {:message    "the working directory doesn't match"
                                                         :error_code "ERR_WORKING_DIRECTORY_MISMATCH"}})]
       (is (= :clojure-commons.exception/bad-request (:type err)))
       (is (= "the working directory doesn't match" (:error err)))
-      (is (= "ERR_WORKING_DIRECTORY_MISMATCH" (:reason err)))))
+      (is (= "ERR_WORKING_DIRECTORY_MISMATCH" (:image_error_code err)))))
 
   (testing "any other status is an internal error"
     (let [[{err :error}] (check-with-response {:status 502 :body {:message "the image registry couldn't be read"}})]

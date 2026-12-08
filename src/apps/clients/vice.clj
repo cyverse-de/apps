@@ -35,7 +35,8 @@
 
 (defn check-agent-image
   "Asks app-exposer to check an agent tool's image and returns the image, its digest and the working directory. An
-   empty working directory takes the image's WORKDIR. A failed check is a bad request carrying app-exposer's reason."
+   empty working directory takes the image's WORKDIR. A failed check is a bad request carrying app-exposer's message,
+   with its error code in image_error_code."
   [image working-directory]
   (let [{:keys [status body]} (http/post (app-exposer-url "agent-images" "check")
                                          {:content-type       :json
@@ -49,7 +50,7 @@
     (case status
       200 body
       400 (cxu/bad-request (or (:message body) "the agent image failed its check")
-                           :reason (:error_code body)
+                           :image_error_code (:error_code body)
                            :image image)
       (cxu/internal-system-error "app-exposer couldn't check the agent image; app-exposer or the image registry may be unavailable"
                                  :status status
