@@ -109,6 +109,13 @@
        (dorun (map (partial add-tool-data-file tool-id true) (:input_files test)))
        (dorun (map (partial add-tool-data-file tool-id false) (:output_files test)))))))
 
+(defn get-container-image-digest
+  "Returns the image digest pinned for a tool, or nil if it has none."
+  [tool-id]
+  (:container_image_digest (first (sql/select tools
+                                              (sql/fields :container_image_digest)
+                                              (sql/where {:id tool-id})))))
+
 (defn clear-container-image-digest
   "Removes the pinned image digest from a tool that is no longer an agent."
   [tool-id]

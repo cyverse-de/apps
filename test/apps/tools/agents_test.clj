@@ -24,10 +24,11 @@
 
 (defn- prepare
   "Runs prepare-tool with the check stubbed, returning the prepared tool and the check's calls."
-  [tool current-tool & {:keys [stored-container image-dir] :or {image-dir "/home/agent"}}]
+  [tool current-tool & {:keys [stored-container stored-digest image-dir] :or {image-dir "/home/agent"}}]
   (let [calls (atom [])]
-    (with-redefs [vice/check-agent-image          (check-stub calls image-dir)
-                  containers/tool-container-info (constantly stored-container)]
+    (with-redefs [vice/check-agent-image                (check-stub calls image-dir)
+                  containers/tool-container-info       (constantly stored-container)
+                  persistence/get-container-image-digest (constantly stored-digest)]
       {:tool  (agents/prepare-tool tool current-tool)
        :calls @calls})))
 
@@ -62,7 +63,7 @@
     (let [{calls :calls} (prepare {:type "agent" :container {:image (dissoc image :tag)}} nil)]
       (is (= "harbor.cyverse.org/vice/agent:latest" (ffirst calls)))))
 
-  (testing "a stored agent saved without a type or container keeps its type and re-checks its stored container"
+  (testing "an agent without a pinned digest keeps its type and re-checks its stored container"
     (let [stored {:image image :working_directory "/home/agent"}
           {prepared :tool calls :calls} (prepare {:id "t1" :interactive true}
                                                  {:id "t1" :type "agent"}
@@ -83,6 +84,24 @@
                                     {:id "t1" :type "interactive"}
                                     :stored-container {:image image :working_directory "/home/agent"})]
       (is (= digest (:container_image_digest prepared))))))
+
+(deftest test-prepare-tool-skips-unchanged-agents
+  (let [stored {:image image :working_directory "/home/agent"}]
+    (doseq [[desc tool checked?]
+            [["no container in the save" {:id "t1"} false]
+             ["the same image and working directory" {:id "t1" :container stored} false]
+             ["a new tag" {:id "t1" :container (assoc-in stored [:image :tag] "2.0")} true]
+             ["a new image" {:id "t1" :container (assoc-in stored [:image :name] "harbor.cyverse.org/vice/other")} true]
+             ["a new working directory" {:id "t1" :container (assoc stored :working_directory "/app")} true]]]
+      (testing desc
+        (let [{prepared :tool calls :calls} (prepare tool
+                                                     {:id "t1" :type "agent"}
+                                                     :stored-container stored
+                                                     :stored-digest digest)]
+          (is (= checked? (boolean (seq calls))))
+          (is (= "agent" (:type prepared)))
+          (is (= checked? (contains? prepared :container_image_digest))
+              "an unchanged agent keeps its stored digest"))))))
 
 (deftest test-prepare-tool-rejects-unusable-containers
   (doseq [[desc container] [["no container" nil]

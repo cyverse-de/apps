@@ -1,5 +1,6 @@
 (ns apps.containers
-  (:require [apps.persistence.app-metadata :refer [get-tools-in-public-apps-by-image-id]]
+  (:require [apps.constants :as c]
+            [apps.persistence.app-metadata :refer [get-tools-in-public-apps-by-image-id]]
             [apps.persistence.docker-registries :refer [get-registry-from-image]]
             [apps.persistence.entities :refer [tools
                                                container-images
@@ -101,6 +102,25 @@
   [image]
   (:id (find-or-add-image-info image)))
 
+(defn- image-used-by-agent-tools?
+  [image-id]
+  (seq (sql/select tools
+                   (sql/fields :id)
+                   (sql/join :tool_types {:tool_types.id :tools.tool_type_id})
+                   (sql/where {:tools.container_images_id (uuidify image-id)
+                               :tool_types.name           c/agent-tool-type})
+                   (sql/limit 1))))
+
+(defn- validate-agent-image-identity-unchanged
+  "Refuses to rename or retag an image that agent tools use: each agent pinned the digest of the image it named, so it
+   would run on an image that doesn't match its stored digest."
+  [image-id update-info]
+  (let [current (public-image-info image-id)]
+    (when (and (some #(and (contains? update-info %) (not= (not-empty (get update-info %)) (not-empty (get current %))))
+                     [:name :tag :osg_image_path])
+               (image-used-by-agent-tools? image-id))
+      (cxu/bad-request "This image is used by agent tools. Change the image in each agent tool instead."))))
+
 (defn modify-image-info
   "Updates the record for a container image. Basically, just allows you to set a new URL
    at this point."
@@ -109,6 +129,7 @@
     (when-not (empty? update-info)
       (when-not overwrite-public
         (validate-image-not-used-in-public-apps image-id))
+      (validate-agent-image-identity-unchanged image-id update-info)
       (log/warn user "updating image" image-id image-info)
       (sql/update container-images
                   (sql/set-fields update-info)

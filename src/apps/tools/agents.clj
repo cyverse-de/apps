@@ -25,28 +25,41 @@
   (when-not (string/blank? (:osg_image_path image))
     (cxu/bad-request "An agent tool can't use an OSG image.")))
 
+(defn- container-unchanged?
+  "Whether a save leaves an agent's image and working directory as stored, so the digest pinned for them still holds."
+  [container stored-container]
+  (or (nil? container)
+      (and (= (image-reference (:image container)) (image-reference (:image stored-container)))
+           (= (:working_directory container) (:working_directory stored-container)))))
+
 (defn prepare-tool
   "Prepares a tool for saving. current-tool is the stored tool, or nil for a new one. An agent tool's image is checked
-   with app-exposer, which pins its digest and fills in a missing working directory from the image; every save of an
-   agent re-pins it. Other tools pass through unchanged. Call finish-save inside the save transaction afterwards."
+   with app-exposer, which pins its digest and fills in a missing working directory from the image, whenever the save
+   makes a tool an agent or changes an agent's image or working directory. Other tools pass through unchanged. Call
+   finish-save inside the save transaction afterwards."
   [tool current-tool]
   (if-not (= c/agent-tool-type (effective-type tool current-tool))
     tool
-    (let [stored-container (when-not (:container tool)
-                             (when current-tool (containers/tool-container-info (:id current-tool))))
+    (let [stored-container (when current-tool (containers/tool-container-info (:id current-tool)))
           container        (or (:container tool) stored-container)]
       (validate-agent-container container)
-      (let [{:keys [digest working_directory]} (vice/check-agent-image (image-reference (:image container))
-                                                                       (:working_directory container))]
-        (cond-> (assoc tool
-                       :type                   c/agent-tool-type
-                       :interactive            true
-                       :container_image_digest digest)
-          (:container tool)
-          (assoc-in [:container :working_directory] working_directory)
+      (if (and (= c/agent-tool-type (:type current-tool))
+               (persistence/get-container-image-digest (:id current-tool))
+               (container-unchanged? (:container tool) stored-container))
+        (assoc tool :type c/agent-tool-type :interactive true)
+        (let [{:keys [digest working_directory]} (vice/check-agent-image (image-reference (:image container))
+                                                                         (:working_directory container))]
+          (cond-> (assoc tool
+                         :type                   c/agent-tool-type
+                         :interactive            true
+                         :container_image_digest digest)
+            (:container tool)
+            (assoc-in [:container :working_directory] working_directory)
 
-          (and stored-container (not= working_directory (:working_directory stored-container)))
-          (assoc ::stored-working-directory working_directory))))))
+            (and (nil? (:container tool))
+                 stored-container
+                 (not= working_directory (:working_directory stored-container)))
+            (assoc ::stored-working-directory working_directory)))))))
 
 (defn finish-save
   "Completes the parts of a tool save that prepare-tool can't express in the tool itself: it records a working directory

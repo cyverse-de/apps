@@ -99,14 +99,19 @@
   [status]
   (contains? job-status-order status))
 
+(defn suspension-transition?
+  "Whether a status change suspends or resumes an analysis: the only change that can move a status backward."
+  [new-status old-status]
+  (and (not= new-status old-status)
+       (contains? suspendable-status-codes new-status)
+       (contains? suspendable-status-codes old-status)))
+
 (defn status-follows?
   "Determines whether or not the new job status follows the old job status. Statuses only move forward, except that a
    running analysis can be suspended and resumed."
   [new-status old-status]
   (or (> (job-status-order new-status) (job-status-order old-status))
-      (and (not= new-status old-status)
-           (contains? suspendable-status-codes new-status)
-           (contains? suspendable-status-codes old-status))))
+      (suspension-transition? new-status old-status)))
 
 (defn completed?
   [job-status]
@@ -123,14 +128,33 @@
     (= new-status running-status)                 :resume
     (contains? completed-status-codes new-status) :end))
 
+;; Matches app-exposer's DefaultToolTimeLimitSeconds, the limit of a tool that declares none.
+(def ^:private default-tool-time-limit-seconds 259200)
+
+(def ^:private time-limit-seconds-dsl
+  "The time limit app-exposer gives the job being updated when it starts: the one requested at launch, else the sum of
+   its tools' limits."
+  [:coalesce
+   :initial_time_limit_seconds
+   {:select [[[:sum [:case [:> :tools.time_limit_seconds 0] :tools.time_limit_seconds
+                     :else default-tool-time-limit-seconds]]]]
+    :from   [:tools]
+    :join   [:tasks [:= :tools.id :tasks.tool_id]
+             :app_steps [:= :tasks.id :app_steps.task_id]]
+    :where  [:= :app_steps.app_version_id :jobs.app_version_id]}])
+
 (defn- suspension-update-dsl
   [job-id change at]
   (let [at             [:cast at :timestamp]
         suspended-time [:greatest [:- at :suspended_at] [:cast "0" :interval]]]
     (if (= change :suspend)
       (-> (h/update :jobs)
+          ;; A job suspended before its clock started keeps its whole limit for when it resumes.
           (h/set {:suspended_at         at
-                  :time_limit_remaining [:case [:> :planned_end_date at] [:- :planned_end_date at]]})
+                  :time_limit_remaining [:case
+                                         [:> :planned_end_date at] [:- :planned_end_date at]
+                                         [:= :planned_end_date nil] [:* [:cast "1 second" :interval]
+                                                                     time-limit-seconds-dsl]]})
           (h/where [:= :id job-id] [:= :suspended_at nil]))
       (-> (h/update :jobs)
           (h/set (cond-> {:suspended_duration   [:+ :suspended_duration suspended-time]
@@ -151,6 +175,11 @@
 (defn running?
   [job-status]
   (= running-status job-status))
+
+(defn active?
+  "Whether a job with this status has started and not finished: running, or suspended while it can still resume."
+  [job-status]
+  (contains? suspendable-status-codes job-status))
 
 (def not-completed? (complement completed?))
 
@@ -962,6 +991,16 @@
                   :propagated           false
                   :propagation_attempts [< 3]})
       sql/select))
+
+(defn get-last-propagated-status-update-time
+  "Returns when the latest propagated job status update for an external ID was sent, in epoch milliseconds, or nil."
+  [external-id]
+  (-> (sql/select :job_status_updates
+                  (sql/aggregate (max :sent_on) :sent_on)
+                  (sql/where {:external_id external-id
+                              :propagated  true}))
+      first
+      :sent_on))
 
 (defn mark-job-status-updates-propagated
   "Marks a set of job status updates as propagated."

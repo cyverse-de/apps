@@ -59,7 +59,7 @@
   [{:keys [id]}]
   (let [children (jp/list-child-jobs id)]
     (cond (every? (comp jp/completed? :status) children) jp/completed-status
-          (some (comp jp/running? :status) children)     jp/running-status
+          (some (comp jp/active? :status) children)      jp/running-status
           :else                                          jp/submitted-status)))
 
 (defn- update-batch-status
@@ -148,9 +148,10 @@
 
 (defn- stop-single-job
   [apps-client status-to-set {job-id :id status :status :as job} notify?]
-  (let [now (db/now)]
-    (jp/record-suspension-change job-id (jp/suspension-change status status-to-set) now)
-    (jp/update-job job-id status-to-set now))
+  (transaction
+   (let [now (db/now)]
+     (jp/record-suspension-change job-id (jp/suspension-change status status-to-set) now)
+     (jp/update-job job-id status-to-set now)))
   (try+
    (stop-job-steps apps-client status-to-set job (find-incomplete-job-steps job-id) notify?)
    (catch Throwable t

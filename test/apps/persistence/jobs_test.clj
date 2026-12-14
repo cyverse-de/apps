@@ -68,6 +68,11 @@
     (testing desc
       (is (= expected (boolean (jp/status-follows? new-status old-status)))))))
 
+(deftest test-active
+  (doseq [[status expected] [["Running" true] ["Suspended" true] ["Submitted" false] ["Completed" false]]]
+    (testing status
+      (is (= expected (jp/active? status))))))
+
 (deftest test-suspension-change
   (doseq [[old-status new-status expected]
           [["Running"   "Suspended" :suspend]
@@ -89,6 +94,9 @@
     (testing "a suspension pauses only a time limit that hasn't passed"
       (is (re-find #"time_limit_remaining = CASE WHEN planned_end_date > CAST\(\? AS TIMESTAMP\)" (sql :suspend)))
       (is (re-find #"suspended_at IS NULL" (sql :suspend)) "an analysis already suspended keeps its start"))
+    (testing "a suspension before the clock starts keeps the whole time limit"
+      (is (re-find #"WHEN planned_end_date IS NULL THEN CAST\(\? AS INTERVAL\) \* COALESCE\(initial_time_limit_seconds, \(SELECT SUM"
+                   (sql :suspend))))
     (testing "a resume restarts the clock with the time that was left"
       (is (re-find #"planned_end_date = COALESCE\(CAST\(\? AS TIMESTAMP\) \+ time_limit_remaining, planned_end_date\)"
                    (sql :resume)))

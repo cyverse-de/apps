@@ -260,6 +260,38 @@
       (throw-submission-failure job-info))
     (format-job-submission-response job-info)))
 
+(defn- refresh-status
+  [job]
+  (assoc job :status (:status (jp/get-job-by-id (:id job)))))
+
+(defn stale-suspension-update?
+  "Whether a suspend or resume update was sent before an update that was already propagated, so applying it would undo
+   a newer change. applied-at is when the latest propagated update was sent, in epoch milliseconds, or nil."
+  [new-status old-status sent-on applied-at]
+  (boolean (and applied-at
+                (jp/suspension-transition? new-status old-status)
+                (< sent-on applied-at))))
+
+(defn apply-status-updates
+  "Applies a job step's status updates in order to state, a map of the locked :job-step, its :job and the job's :batch,
+   or nil. applied-at is when the latest propagated update was sent. Returns the state after the last update."
+  [apps-client state updates applied-at]
+  (reduce (fn [{:keys [job-step job batch] :as state} {status :status sent-on :sent_on}]
+            (if (and (jp/status-follows? status (:status job-step))
+                     (not (stale-suspension-update? status (:status job-step) sent-on applied-at)))
+              (let [end-date (when (jp/completed? status) (str sent-on))
+                    updated  (jobs/update-job-status apps-client job-step job batch status end-date)]
+                (jp/record-suspension-change (:id job)
+                                             (jp/suspension-change (:status job-step) (:status updated))
+                                             (java.sql.Timestamp. sent-on))
+                ;; Statuses can return to an earlier one, so each update compares against the current statuses.
+                {:job-step updated
+                 :job      (refresh-status job)
+                 :batch    (some-> batch refresh-status)})
+              state))
+          state
+          updates))
+
 (defn update-job-status
   ([external-id]
    (jobs/validate-job-status-update-step-count external-id)
@@ -271,17 +303,9 @@
               job-step    (jobs/lock-job-step job-id external-id)
               job         (jobs/lock-job job-id)
               batch       (when-let [parent-id (:parent_id job)] (jp/get-job-by-id parent-id))
-              apps-client (get-apps-client-for-username (:username job))]
-          (reduce (fn [job-step {status :status sent-on :sent_on}]
-                    (if (jp/status-follows? status (:status job-step))
-                      (let [end-date (when (jp/completed? status) (str sent-on))
-                            updated  (jobs/update-job-status apps-client job-step job batch status end-date)]
-                        (jp/record-suspension-change job-id
-                                                     (jp/suspension-change (:status job-step) (:status updated))
-                                                     (java.sql.Timestamp. sent-on))
-                        updated)
-                      job-step))
-                  job-step updates)
+              apps-client (get-apps-client-for-username (:username job))
+              applied-at  (jp/get-last-propagated-status-update-time external-id)]
+          (apply-status-updates apps-client {:job-step job-step :job job :batch batch} updates applied-at)
           (jp/mark-job-status-updates-propagated (mapv :id updates))
           nil)))))
   ([job-id external-id status end-date]
