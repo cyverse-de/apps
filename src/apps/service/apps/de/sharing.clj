@@ -26,7 +26,7 @@
 
 (defn- share-tool-for-app
   [user sharee {tool-id :id}]
-  (when-not (tool-perms/has-tool-permission sharee tool-id "read")
+  (when-not (tool-perms/has-tool-permission (:id sharee) tool-id "read")
     (tool-sharing/share-tool-with-subject user sharee tool-id "read")))
 
 (defn- share-app-tools
